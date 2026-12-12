@@ -1,19 +1,45 @@
 # Istio restrictions
 
-This Helm chart renders one Istio VirtualService per entry in
-`virtualServices`. The map key becomes the resource name. Each entry accepts
-an Istio VirtualService `spec` and an optional `namespace` that defaults to
-the Helm release namespace. Add more entries in an override values file.
+This Helm chart renders Istio VirtualService and Gateway resources from the
+`virtualServices` and `gateways` values. Each map key becomes the resource
+name. Entries accept a `spec` and an optional `namespace` that defaults to the
+Helm release namespace. No resources are created by default.
 
-The default route serves `hyperdx.hungaiops.com` through
-`myaiops-test-ac/istio-gateway` and forwards HTTP traffic to
-`hyperdx-clickstack-app.myaiops-test-service.svc.cluster.local:3000`.
+For example, use an override values file to configure an ingress gateway and
+route:
 
-Install the Istio CRDs before deploying this chart. An existing Istio
-`Gateway` resource must expose the hostname on an HTTP or TLS-terminating
-HTTPS listener for ingress traffic to reach the route. For other environments,
-override the gateway reference and the destination Service FQDN in your
-Ansible Helm values.
+```yaml
+gateways:
+  app-gateway:
+    spec:
+      selector:
+        istio: ingressgateway
+      servers:
+        - port:
+            number: 80
+            name: http
+            protocol: HTTP
+          hosts:
+            - app.example.com
+virtualServices:
+  app:
+    spec:
+      hosts:
+        - app.example.com
+      gateways:
+        - app-gateway
+      http:
+        - route:
+            - destination:
+                host: app.default.svc.cluster.local
+                port:
+                  number: 80
+```
+
+Install the Istio CRDs before deploying this chart. Set the gateway selector,
+hostnames, and destination Service to match your environment. A Gateway can
+also be referenced from a VirtualService in another namespace using
+`namespace/name`.
 
 In `kubernetes.core.helm`, use this chart directory as `chart_ref`, set
 `release_namespace` to the tenant service namespace, and pass environment

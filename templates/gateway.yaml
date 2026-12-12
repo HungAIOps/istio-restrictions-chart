@@ -1,0 +1,14 @@
+{{- range $name, $gateway := .Values.gateways }}
+---
+apiVersion: networking.istio.io/v1
+kind: Gateway
+metadata:
+  name: {{ $name | quote }}
+  namespace: {{ default $.Release.Namespace $gateway.namespace | quote }}
+  labels:
+    app.kubernetes.io/name: {{ $.Chart.Name | quote }}
+    app.kubernetes.io/instance: {{ $.Release.Name | quote }}
+    app.kubernetes.io/managed-by: {{ $.Release.Service | quote }}
+spec:
+  {{- required (printf "gateways.%s.spec is required" $name) $gateway.spec | toYaml | nindent 2 }}
+{{- end }}
