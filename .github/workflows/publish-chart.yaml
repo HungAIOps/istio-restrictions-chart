@@ -1,0 +1,125 @@
+---
+name: Publish Helm chart
+
+'on':
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+    inputs:
+      branch:
+        description: Branch to package
+        required: true
+        type: string
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  publish:
+    name: Package and publish
+    runs-on: ubuntu-latest
+    env:
+      REGISTRY: ghcr.io
+      CHART_PATH: .
+    steps:
+      - name: Check out chart source
+        uses: actions/checkout@v4
+        with:
+          ref: >-
+            ${{ github.event_name == 'workflow_dispatch' &&
+            format('refs/heads/{0}', inputs.branch) || github.sha }}
+
+      - name: Set up Helm
+        uses: azure/setup-helm@v4
+
+      - name: Determine chart version
+        id: version
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          set -euo pipefail
+          version="$(helm show chart "$CHART_PATH" | awk -F ': ' '$1 == "version" { print $2 }' | tr -d '"'"'"' ')"
+          if [[ -z "$version" ]]; then
+            echo "Could not read version from $CHART_PATH/Chart.yaml" >&2
+            exit 1
+          fi
+          if [[ "$EVENT_NAME" == "workflow_dispatch" ]]; then
+            version="${version}-dev-$(git rev-parse --short=7 HEAD)"
+          fi
+
+          echo "Using chart version: $version"
+          echo "value=$version" >> "$GITHUB_OUTPUT"
+
+      - name: Validate OCI chart name
+        id: chart
+        env:
+          REPOSITORY_OWNER: ${{ github.repository_owner }}
+        run: |
+          set -euo pipefail
+          chart_name="$(helm show chart "$CHART_PATH" | awk -F ': ' '$1 == "name" { print $2 }')"
+          if [[ -z "$chart_name" || "$chart_name" != "${chart_name,,}" ]]; then
+            echo "Chart.yaml name must be lowercase to publish an OCI chart: ${chart_name:-<missing>}" >&2
+            exit 1
+          fi
+
+          echo "name=$chart_name" >> "$GITHUB_OUTPUT"
+          echo "owner=${REPOSITORY_OWNER,,}" >> "$GITHUB_OUTPUT"
+
+      - name: Log in to GitHub Container Registry
+        env:
+          REGISTRY_USER: ${{ github.actor }}
+          REGISTRY_PASSWORD: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          echo "$REGISTRY_PASSWORD" | \
+            helm registry login "$REGISTRY" \
+              --username "$REGISTRY_USER" \
+              --password-stdin
+
+      - name: Check release version does not exist
+        if: github.event_name == 'push'
+        env:
+          OWNER: ${{ steps.chart.outputs.owner }}
+          CHART: ${{ steps.chart.outputs.name }}
+          CHART_VERSION: ${{ steps.version.outputs.value }}
+          REGISTRY_USER: ${{ github.actor }}
+          REGISTRY_PASSWORD: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          repository="${OWNER}/${CHART}"
+          tag="${CHART_VERSION//+/_}"
+          token="$(curl --fail --silent --show-error --get \
+            --user "$REGISTRY_USER:$REGISTRY_PASSWORD" \
+            --data-urlencode "service=ghcr.io" \
+            --data-urlencode "scope=repository:${repository}:pull" \
+            https://ghcr.io/token | jq -er '.token')"
+          status="$(curl --silent --show-error --output /dev/null --write-out '%{http_code}' \
+            --head -H "Authorization: Bearer $token" \
+            -H 'Accept: application/vnd.oci.image.index.v1+json, application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.list.v2+json, application/vnd.docker.distribution.manifest.v2+json' \
+            "https://ghcr.io/v2/${repository}/manifests/${tag}")"
+          case "$status" in
+            404) echo "Chart version $CHART_VERSION is available" ;;
+            200) echo "Chart version $CHART_VERSION already exists" >&2; exit 1 ;;
+            *) echo "Unable to check chart version $CHART_VERSION (HTTP $status)" >&2; exit 1 ;;
+          esac
+
+      - name: Lint and package chart
+        env:
+          CHART_VERSION: ${{ steps.version.outputs.value }}
+        run: |
+          set -euo pipefail
+          helm lint "$CHART_PATH"
+          helm package "$CHART_PATH" --destination dist --version "$CHART_VERSION"
+
+      - name: Push chart to GitHub Container Registry
+        env:
+          CHART: ${{ steps.chart.outputs.name }}
+          CHART_VERSION: ${{ steps.version.outputs.value }}
+          OWNER: ${{ steps.chart.outputs.owner }}
+        run: |
+          set -euo pipefail
+          helm push \
+            "dist/${CHART}-${CHART_VERSION}.tgz" \
+            "oci://${REGISTRY}/${OWNER}"

@@ -1,0 +1,6 @@
+---
+apiVersion: v2
+name: istio-restrictions-chart
+description: Istio routing and access configuration for tenant applications.
+type: application
+version: 0.1.0

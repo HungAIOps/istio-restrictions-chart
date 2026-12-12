@@ -1,0 +1,14 @@
+{{- range $name, $virtualService := .Values.virtualServices }}
+---
+apiVersion: networking.istio.io/v1
+kind: VirtualService
+metadata:
+  name: {{ $name | quote }}
+  namespace: {{ default $.Release.Namespace $virtualService.namespace | quote }}
+  labels:
+    app.kubernetes.io/name: {{ $.Chart.Name | quote }}
+    app.kubernetes.io/instance: {{ $.Release.Name | quote }}
+    app.kubernetes.io/managed-by: {{ $.Release.Service | quote }}
+spec:
+  {{- required (printf "virtualServices.%s.spec is required" $name) $virtualService.spec | toYaml | nindent 2 }}
+{{- end }}
